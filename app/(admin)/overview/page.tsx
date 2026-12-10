@@ -15,6 +15,7 @@ import type {
 } from '@/lib/types';
 import { formatDateOnly } from '@/lib/date';
 import DashboardPanel from '@/components/dashboard/DashboardPanel';
+import RollCallPanel from '@/components/dashboard/RollCallPanel';
 import AlertStrip from '@/components/AlertStrip';
 
 type DayRow = DayAttendanceRow;
@@ -326,6 +327,16 @@ export default function OverviewPage() {
         />
 
       </div>
+
+      {/* Who is in, who has gone, who never came — all four groups at once,
+          rather than one table you change a filter on to see each in turn.
+          'Not in' comes from the server's absent-today list, which is the same
+          definition the morning email uses, so the screen and the mail agree. */}
+      <RollCallPanel
+        rows={allDayRows}
+        notInIds={absentNames.map(e => e.id)}
+        loading={isLoading}
+      />
 
       {/* Today attendance table */}
       <Card padding={false}>
