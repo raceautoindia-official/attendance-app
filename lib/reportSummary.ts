@@ -1,6 +1,7 @@
 import { query, queryOne } from '@/lib/db';
 import { OVERTIME_AFTER_MINUTES } from '@/lib/constants';
 import { hasOnDutyColumn, hasPermissionTable, timeOffOnly } from '@/lib/permissions';
+import { lossOfPayFor } from '@/lib/lossOfPay';
 import { getPeriodDays } from '@/lib/periodDays';
 import { companyHolidays, weekdayCounts, workingDaysFor } from '@/lib/workingDays';
 import {
@@ -73,6 +74,18 @@ export interface EmployeeSummary {
   shortage_minutes: number | null;
   /** Average over days that have hours — not over calendar days. */
   avg_worked_minutes_per_day: number | null;
+
+  // --- Loss of pay ---------------------------------------------------------
+  // All three are NULL together, and null means "no entitlement recorded for
+  // this employee this year" — not zero. Zero would read as "they are allowed
+  // no leave", which would make every day they have taken a loss-of-pay day on
+  // the strength of a missing row. See lib/lossOfPay.ts.
+  /** The year's entitlement: casual + sick + earned, as entered on Yearly Quotas. */
+  leave_allowed: number | null;
+  /** Personal leave days taken from 1 January to the end of this period. */
+  leave_taken_to_date: number | null;
+  /** Days in THIS period that fall past the entitlement, so are not paid. */
+  lop_days: number | null;
 }
 
 export interface SummaryReportParams {
@@ -117,6 +130,14 @@ export interface SummaryReportResult {
     days_late: number;
     days_absent: number;
     overtime_minutes: number;
+    /**
+     * Loss-of-pay days over every employee in scope.
+     *
+     * Summed from the whole scope, not from `summary` — that array is one PAGE
+     * when the caller paginates, and this is a payroll figure. The others in
+     * this block are totalled in SQL for the same reason.
+     */
+    lop_days: number;
   };
 }
 
@@ -305,6 +326,19 @@ export async function computeSummaryReport(params: SummaryReportParams): Promise
 
   const calendarDays = daysInclusive(fromDate, toDate);
 
+  // LOSS OF PAY, for EVERY employee in scope rather than the current page.
+  //
+  // The page gives the per-row figures; the whole scope gives the total. Asking
+  // only for the page would make the company total shrink as somebody turned
+  // the pages, which for a payroll number is worse than not showing it.
+  const scopeIds = (await query<{ id: number }>(
+    `SELECT e.id FROM employees e WHERE ${conditions.join(' AND ')}`,
+    conditionParams,
+  )).map(e => e.id);
+  const lop = await lossOfPayFor(scopeIds, fromDate, toDate);
+  let lopTotal = 0;
+  for (const v of lop.values()) lopTotal += v.lopInPeriod;
+
   const summary: EmployeeSummary[] = rows.map(r => {
     const shifts = pageShifts.get(r.id) ?? [];
     const perDay = totalShiftMinutes(shifts);
@@ -337,6 +371,10 @@ export async function computeSummaryReport(params: SummaryReportParams): Promise
       weekly_off_days: Math.max(0, calendarDays - ownWorkingDays - holidays.length),
       late_minutes: lateByEmployee.get(r.id)?.minutes ?? 0,
       late_days: lateByEmployee.get(r.id)?.days ?? 0,
+      // ?? null, never ?? 0 — see the note on these fields above.
+      leave_allowed: lop.get(r.id)?.allowed ?? null,
+      leave_taken_to_date: lop.get(r.id)?.takenToDate ?? null,
+      lop_days: lop.get(r.id)?.lopInPeriod ?? null,
       attendance_percentage: ownWorkingDays > 0
         ? Math.round(
             ((Number(r.total_days_present ?? 0) + Number(r.total_days_late ?? 0))
@@ -428,6 +466,7 @@ export async function computeSummaryReport(params: SummaryReportParams): Promise
       days_late: Number(totalsRow?.days_late ?? 0),
       days_absent: Number(totalsRow?.days_absent ?? 0),
       overtime_minutes: Number(totalsRow?.overtime_minutes ?? 0),
+      lop_days: lopTotal,
     },
   };
 }

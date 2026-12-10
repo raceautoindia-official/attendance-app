@@ -150,6 +150,7 @@ export async function GET(request: NextRequest) {
     'Employee', 'Employee ID', 'Work Status', 'Work Updates (days)',
     'Calendar Days', 'Working Days', 'Weekly Offs', 'Holidays',
     'Present', 'Late (days)', 'Late (h m)', 'Present + Late', 'Absent',
+    'Leave Allowed', 'Leave Taken', 'LOP (days)',
     'Worked Hours', 'Permission', 'Permission Approved', 'Permission Refused',
     'On Duty Approved', 'On Duty Not Approved',
     'Credited Hours', 'Overtime',
@@ -176,6 +177,13 @@ export async function GET(request: NextRequest) {
       // adding the two by hand.
       Number(r.total_days_present) + Number(r.total_days_late),
       r.total_days_absent,
+      // Blank, not 0, when no entitlement has been recorded for this employee.
+      // A zero here would be read as "allowed no leave", and the LOP column
+      // beside it would then be accusing somebody on the strength of a row
+      // nobody has filled in yet.
+      r.leave_allowed ?? '',
+      r.leave_taken_to_date ?? '',
+      r.lop_days ?? '',
       hm(r.total_minutes_worked),
       r.total_permission_minutes ? hm(r.total_permission_minutes) : '',
       tally.get(r.emp_id)?.approved ?? 0,
@@ -206,7 +214,14 @@ export async function GET(request: NextRequest) {
     ['Present (days)', totals.days_present, 'Late (days)', totals.days_late,
      'Present + Late', totals.days_present + totals.days_late],
     ['Absent (days)', totals.days_absent, 'Overtime Hours', hm(totals.overtime_minutes)],
+    ['Loss of Pay (days)', totals.lop_days],
     [],
+    ['Leave Allowed is the year\'s entitlement from Leave > Yearly Quotas '
+     + '(casual + sick + earned). Leave Taken counts from 1 January to the end '
+     + 'of this period. LOP counts the days in THIS period that fall past the '
+     + 'entitlement - leave is paid in date order until the allowance runs out. '
+     + 'Blank means no entitlement has been recorded for that employee yet, not '
+     + 'that they are allowed none.'],
     // Said here rather than left to the column heading, because "not approved"
     // covering the still-waiting is the one thing a reader would otherwise get
     // wrong - and getting it wrong understates the problem.

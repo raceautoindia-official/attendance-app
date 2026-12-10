@@ -14,6 +14,7 @@ import {
   timeOffOnly,
 } from '@/lib/permissions';
 import { getPeriodDays } from '@/lib/periodDays';
+import { lossOfPayFor } from '@/lib/lossOfPay';
 import { companyHolidays, weekdayCounts } from '@/lib/workingDays';
 import {
   dayRequiredMinutesSelect,
@@ -334,12 +335,21 @@ export async function GET(request: NextRequest) {
     14, 36,
   );
 
+  // Leave taken past the year's entitlement. Keyed by employee id, which is
+  // what summaryMap is keyed by; an employee with no entitlement recorded is
+  // absent from the map and prints an em dash rather than a nought.
+  const lop = await lossOfPayFor(Array.from(summaryMap.keys()), fromDate, toDate);
+  const lopCell = (id: number): string => {
+    const v = lop.get(id);
+    return v ? String(v.lopInPeriod) : '—';
+  };
+
   // Summary table
   doc.setFontSize(13);
   doc.setFont('helvetica', 'bold');
   doc.text('Summary', 14, 44);
 
-  const summaryBody = Array.from(summaryMap.values()).map(s => [
+  const summaryBody = Array.from(summaryMap.entries()).map(([id, s]) => [
     s.name,
     s.emp_id,
     String(s.present),
@@ -347,6 +357,7 @@ export async function GET(request: NextRequest) {
     String(s.present + s.late),
     String(s.absent),
     String(s.leave),
+    lopCell(id),
     String(s.holiday),
     String(s.weekOff),
     hm(s.minutes),
@@ -369,6 +380,9 @@ export async function GET(request: NextRequest) {
       String(sum(s => s.present + s.late)),
       String(sum(s => s.absent)),
       String(sum(s => s.leave)),
+      String(
+        Array.from(lop.values()).reduce((n, v) => n + v.lopInPeriod, 0),
+      ),
       String(sum(s => s.holiday)),
       String(sum(s => s.weekOff)),
       hm(sum(s => s.minutes)),
@@ -380,7 +394,7 @@ export async function GET(request: NextRequest) {
 
   autoTable(doc, {
     head: [[
-      'Employee', 'ID', 'Present', 'Late', 'Present + Late', 'Absent', 'Leave', 'Holiday', 'Week Off',
+      'Employee', 'ID', 'Present', 'Late', 'Present + Late', 'Absent', 'Leave', 'LOP', 'Holiday', 'Week Off',
       'Worked Hours', 'Permission', 'Credited Hours', 'Work Status', 'Updates',
     ]],
     body: summaryBody,
@@ -390,7 +404,7 @@ export async function GET(request: NextRequest) {
     styles: { fontSize: 9 },
     // Day counts centred, hour totals right-aligned. These indices move
     // whenever a column is inserted above - 'Present + Late' at 4 pushed
-    // every later column along by one.
+    // every later column along by one, and 'LOP' at 7 pushed them again.
     columnStyles: {
       2: { halign: 'center' },
       3: { halign: 'center' },
@@ -399,9 +413,10 @@ export async function GET(request: NextRequest) {
       6: { halign: 'center' },
       7: { halign: 'center' },
       8: { halign: 'center' },
-      9: { halign: 'right' },
+      9: { halign: 'center' },
       10: { halign: 'right' },
       11: { halign: 'right' },
+      12: { halign: 'right' },
     },
   });
 

@@ -60,6 +60,11 @@ interface SummaryRow {
   total_days_late: number;
   total_days_absent: number;
   total_days_leave: number;
+  /** Year's entitlement; null = none recorded, which is not the same as 0. */
+  leave_allowed?: number | null;
+  leave_taken_to_date?: number | null;
+  /** Days in this period past the entitlement, so unpaid. */
+  lop_days?: number | null;
   total_minutes_worked: number;
   /** Approved permission minutes in the period */
   total_permission_minutes: number;
@@ -1201,6 +1206,32 @@ function ReportsPageInner() {
                         <span className="text-xs font-normal text-slate-400"> of {row.working_days}</span>
                       ) : null}
                     </button>
+                  );
+                },
+              },
+              {
+                key: 'lop_days',
+                header: 'LOP',
+                render: r => {
+                  const row = r as SummaryRow;
+                  // Null and zero look different on purpose: an em dash means
+                  // nobody has said what this person is entitled to, and a
+                  // grey 0 means they are inside their allowance.
+                  if (row.lop_days == null) {
+                    return (
+                      <span className="text-slate-300 dark:text-slate-600" title="No leave entitlement recorded — set it on Leave > Yearly Quotas">
+                        —
+                      </span>
+                    );
+                  }
+                  if (!row.lop_days) return <span className="text-slate-400">0</span>;
+                  return (
+                    <span
+                      className="font-semibold text-amber-600 dark:text-amber-400"
+                      title={`${row.leave_taken_to_date ?? 0} leave day(s) taken this year against an entitlement of ${row.leave_allowed ?? 0}`}
+                    >
+                      {row.lop_days}
+                    </span>
                   );
                 },
               },
