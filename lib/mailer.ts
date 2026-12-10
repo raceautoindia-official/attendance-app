@@ -642,3 +642,76 @@ export async function sendAlertDigestEmail(
     `,
   );
 }
+
+// ---------------------------------------------------------------------------
+// The morning roll call
+// ---------------------------------------------------------------------------
+
+export interface MorningRollCallData {
+  /** The work date, already formatted in IST by the caller. */
+  dateLabel: string;
+  /** IST wall clock the counts were taken at, "HH:mm". */
+  asOf: string;
+  clockedIn: number;
+  notIn: number;
+  /** Names of the people who have not clocked in. */
+  missingNames: string[];
+}
+
+/**
+ * Who has clocked in this morning and who has not, to one admin.
+ *
+ * Returns whether it was accepted for delivery, unlike the older alerts that
+ * return void: the caller releases its once-a-day claim when nothing got out,
+ * so a mail transport that was down at ten and fixed at half past still sends
+ * today's roll call rather than skipping the day in silence.
+ */
+export async function sendMorningRollCall(
+  adminEmail: string,
+  data: MorningRollCallData,
+): Promise<boolean> {
+  const total = data.clockedIn + data.notIn;
+  // Employee names come from the database, so they are as trustworthy as
+  // whoever typed them in. Escaped because this is HTML, not because anyone is
+  // expected to have put a tag in their name.
+  const esc = (s: string) => s
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  const missingBlock = data.missingNames.length
+    ? `<p style="margin:16px 0 4px;"><strong>Not clocked in yet (${data.notIn}):</strong></p>
+       <ul style="margin:4px 0 0;padding-left:20px;">
+         ${data.missingNames.map(n => `<li>${esc(n)}</li>`).join('')}
+       </ul>`
+    : `<p style="margin:16px 0 0;">Everybody expected in today has clocked in.</p>`;
+
+  return send(
+    adminEmail,
+    `Attendance roll call — ${data.dateLabel}`,
+    `
+      <p>Good morning,</p>
+      <p>Attendance for <strong>${data.dateLabel}</strong>, as at ${data.asOf}:</p>
+      <table cellpadding="6" style="border-collapse:collapse;">
+        <tbody>
+          <tr>
+            <td style="border:1px solid #e5e7eb;">Clocked in</td>
+            <td style="border:1px solid #e5e7eb;text-align:right;"><strong>${data.clockedIn}</strong></td>
+          </tr>
+          <tr>
+            <td style="border:1px solid #e5e7eb;">Not clocked in yet</td>
+            <td style="border:1px solid #e5e7eb;text-align:right;"><strong>${data.notIn}</strong></td>
+          </tr>
+          <tr>
+            <td style="border:1px solid #e5e7eb;">Expected in today</td>
+            <td style="border:1px solid #e5e7eb;text-align:right;">${total}</td>
+          </tr>
+        </tbody>
+      </table>
+      ${missingBlock}
+      <p style="margin-top:16px;color:#6b7280;font-size:13px;">
+        Anyone on leave, on a weekly off or on a company holiday is not counted
+        as expected. This is a snapshot of the morning, not the final record —
+        somebody listed here may still arrive.
+      </p>
+    `,
+  );
+}
