@@ -98,6 +98,16 @@ export async function POST(request: NextRequest) {
     grace_minutes, working_days, rotation_config,
   } = validated.data;
 
+  // A flexible shift stores no clock times. The form hides those fields once
+  // the type is flexible, but hiding is not clearing — switch an existing fixed
+  // shift over and yesterday's 09:00 rides along in the payload. A row that
+  // says 'flexible' while carrying a start time is precisely the contradiction
+  // lib/exceptions.ts was written to detect after the fact, so refuse to write
+  // it in the first place.
+  //
+  // Only flexible. A rotating shift genuinely does have a start time.
+  const flexible = type === 'flexible';
+
   const result = await query(
     `INSERT INTO shifts
        (name, type, start_time, end_time, required_hours, unpaid_break_minutes,
@@ -105,8 +115,8 @@ export async function POST(request: NextRequest) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       name, type,
-      start_time ?? null,
-      end_time ?? null,
+      flexible ? null : (start_time ?? null),
+      flexible ? null : (end_time ?? null),
       required_hours ?? null,
       unpaid_break_minutes ?? null,
       grace_minutes,

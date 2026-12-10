@@ -139,8 +139,24 @@ export async function PUT(request: NextRequest, context: Params) {
 
   if (parsed.data.name !== undefined) apply('name', parsed.data.name);
   if (parsed.data.type !== undefined) apply('type', parsed.data.type);
-  if (parsed.data.start_time !== undefined) apply('start_time', parsed.data.start_time);
-  if (parsed.data.end_time !== undefined) apply('end_time', parsed.data.end_time);
+
+  // A flexible shift stores no clock times, and this is where one quietly kept
+  // them. Changing an existing fixed shift to flexible sends no start_time at
+  // all — the form hides the field rather than clearing it — so without this
+  // the row ends up saying 'flexible' while still carrying 09:00. Lateness is
+  // then not measured, correctly, but the shift reads as though it should be,
+  // and lib/exceptions.ts has to report the contradiction after the fact.
+  //
+  // Cleared against `existing` rather than the payload, because the payload is
+  // exactly where the value is missing. Only when there is something to clear,
+  // so an unrelated edit does not write columns it did not touch.
+  if (merged.type === 'flexible') {
+    if (existing.start_time !== null) apply('start_time', null);
+    if (existing.end_time !== null) apply('end_time', null);
+  } else {
+    if (parsed.data.start_time !== undefined) apply('start_time', parsed.data.start_time);
+    if (parsed.data.end_time !== undefined) apply('end_time', parsed.data.end_time);
+  }
   if (parsed.data.required_hours !== undefined) apply('required_hours', parsed.data.required_hours);
   if (parsed.data.unpaid_break_minutes !== undefined) apply('unpaid_break_minutes', parsed.data.unpaid_break_minutes);
   if (parsed.data.grace_minutes !== undefined) apply('grace_minutes', parsed.data.grace_minutes);

@@ -132,8 +132,12 @@ export const SECTIONS: readonly NavSection[] = [
         hint: 'Leave taken, and what is left of the entitlement' },
       { href: '/permissions', label: 'Permissions', perm: 'permission.approve', legacyRoles: ADMINS,
         hint: 'Short time-off requests and the hours they use up' },
-      { href: '/schedules', label: 'Schedules', perm: 'schedule.manage', legacyRoles: ADMINS,
-        hint: 'Shifts, and who works which one' },
+      // 'Shifts' first, and in the label rather than only the hint. This is the
+      // page that creates, edits and deletes shifts, and it was reported as a
+      // missing section by an admin who was looking for the word "shifts" —
+      // which appeared nowhere in the navigation, only in a hover hint.
+      { href: '/schedules', label: 'Shifts & schedules', perm: 'schedule.manage', legacyRoles: ADMINS,
+        hint: 'Create and edit shifts, and set who works which one' },
       { href: '/holidays', label: 'Holidays', perm: 'holiday.manage', legacyRoles: SUPER,
         hint: 'The holiday calendar, by country' },
     ],
