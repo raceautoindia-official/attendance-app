@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
 import { requireAuth } from '@/lib/auth';
 import { computeSummaryReport } from '@/lib/reportSummary';
+import { query } from '@/lib/db';
+import { hasPermissionTable, hasOnDutyColumn } from '@/lib/permissions';
 
 // ---------------------------------------------------------------------------
 // GET /api/reports/summary-xlsx — manager | super_admin
@@ -19,6 +21,29 @@ import { computeSummaryReport } from '@/lib/reportSummary';
 // questions than it answers. The per-day CSV export still has Leave, day by
 // day, with a type — this file's exclusion applies to the summary view only.
 // ---------------------------------------------------------------------------
+
+interface PermissionRow {
+  name: string;
+  emp_id: string;
+  on_date: string;
+  from_time: string | null;
+  to_time: string | null;
+  minutes: number | null;
+  request_type: string;
+  status: string;
+  reason: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_notes: string | null;
+}
+
+/** The four statuses, in words somebody reading a month-end report uses. */
+const STATUS_LABEL: Record<string, string> = {
+  approved: 'Approved',
+  rejected: 'Refused',
+  pending: 'Still waiting',
+  cancelled: 'Withdrawn',
+};
 
 function hm(m: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
@@ -50,12 +75,70 @@ export async function GET(request: NextRequest) {
     // No page/limit: every employee in scope, in one sheet.
   });
 
+  // EVERY permission and on-duty request in the period, whatever was decided.
+  //
+  // The Summary sheet has only ever carried APPROVED permission, and only as
+  // a number of hours. A month-end report that shows the time granted and no
+  // trace of what was asked for and refused cannot be checked by anybody -
+  // including the person who did the refusing.
+  //
+  // Scoped exactly like the summary above it: the same employee filter, and a
+  // manager sees their own people and nobody else.
+  const permissionsExist = await hasPermissionTable();
+  const typeColumn = permissionsExist ? await hasOnDutyColumn() : false;
+
+  const permissionRows: PermissionRow[] = permissionsExist
+    ? await query<PermissionRow>(
+        `SELECT e.name, e.emp_id,
+                DATE_FORMAT(pr.permission_date, '%Y-%m-%d') AS on_date,
+                TIME_FORMAT(pr.start_time, '%H:%i') AS from_time,
+                TIME_FORMAT(pr.end_time, '%H:%i')   AS to_time,
+                pr.minutes,
+                ${typeColumn ? 'pr.request_type' : "'permission'"} AS request_type,
+                pr.status,
+                pr.reason,
+                rb.name AS reviewed_by_name,
+                -- reviewed_at is written with NOW(), unlike the _utc columns
+                -- elsewhere, so it is shown exactly as stored rather than
+                -- converted out of a timezone it may not be in.
+                DATE_FORMAT(pr.reviewed_at, '%Y-%m-%d %H:%i') AS reviewed_at,
+                pr.review_notes
+           FROM permission_requests pr
+           JOIN employees e ON e.id = pr.employee_id
+           LEFT JOIN employees rb ON rb.id = pr.reviewed_by
+          WHERE pr.permission_date BETWEEN ? AND ?
+            AND e.is_active = TRUE
+            ${employeeFilterId !== null ? 'AND e.id = ?' : ''}
+            ${auth.role === 'manager' ? 'AND e.manager_id = ?' : ''}
+          ORDER BY pr.permission_date ASC, e.name ASC, pr.start_time ASC`,
+        [
+          fromDate, toDate,
+          ...(employeeFilterId !== null ? [employeeFilterId] : []),
+          ...(auth.role === 'manager' ? [auth.id] : []),
+        ],
+      )
+    : [];
+
+  // Per person, for the two new columns on the Summary sheet. Counted here
+  // from rows already fetched rather than asked of the database again.
+  // On-duty is working away from the site, not time off, so it is not tallied
+  // beside the permission hours - it would read as leave somebody took.
+  const tally = new Map<string, { approved: number; refused: number }>();
+  for (const p of permissionRows) {
+    if (p.request_type !== 'permission') continue;
+    const t = tally.get(p.emp_id) ?? { approved: 0, refused: 0 };
+    if (p.status === 'approved') t.approved += 1;
+    else if (p.status === 'rejected') t.refused += 1;
+    tally.set(p.emp_id, t);
+  }
+
   // Same shape as the on-screen table, minus Leave — see the note above.
   const HEADERS = [
     'Employee', 'Employee ID', 'Work Status', 'Work Updates (days)',
     'Calendar Days', 'Working Days', 'Weekly Offs', 'Holidays',
     'Present', 'Late (days)', 'Late (h m)', 'Present + Late', 'Absent',
-    'Worked Hours', 'Permission', 'Credited Hours', 'Overtime',
+    'Worked Hours', 'Permission', 'Permission Approved', 'Permission Refused',
+    'Credited Hours', 'Overtime',
     'Expected Hours', 'Avg / Day', 'Attendance %',
   ];
 
@@ -81,6 +164,8 @@ export async function GET(request: NextRequest) {
       r.total_days_absent,
       hm(r.total_minutes_worked),
       r.total_permission_minutes ? hm(r.total_permission_minutes) : '',
+      tally.get(r.emp_id)?.approved ?? 0,
+      tally.get(r.emp_id)?.refused ?? 0,
       hm(credited),
       r.total_overtime_minutes > 0 ? hm(r.total_overtime_minutes) : '',
       r.expected_minutes != null ? hm(r.expected_minutes) : 'No shift',
@@ -117,6 +202,53 @@ export async function GET(request: NextRequest) {
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Summary');
+
+  // A sheet of its own, because this is a list of EVENTS and the Summary is a
+  // list of PEOPLE. One row per request, in date order, every status shown.
+  const PERM_HEADERS = [
+    'Date', 'Employee', 'Employee ID', 'Type', 'From', 'To', 'Minutes',
+    'Status', 'Reason given', 'Decided by', 'Decided on', 'Note from the reviewer',
+  ];
+
+  const countBy = (status: string) =>
+    permissionRows.filter(p => p.status === status).length;
+
+  const permBlock: (string | number)[][] = [
+    ['Permission & On-duty Requests'],
+    ['From', fromDate, 'To', toDate],
+    [],
+    ['Requests in this period', permissionRows.length,
+     'Approved', countBy('approved'), 'Refused', countBy('rejected')],
+    ['Still waiting', countBy('pending'), 'Withdrawn', countBy('cancelled')],
+    [],
+  ];
+
+  const permBody: (string | number)[][] = permissionRows.map(p => [
+    p.on_date,
+    p.name,
+    p.emp_id,
+    p.request_type === 'on_duty' ? 'On duty (working away)' : 'Time off',
+    p.from_time ?? '',
+    p.to_time ?? '',
+    Number(p.minutes ?? 0),
+    STATUS_LABEL[p.status] ?? p.status,
+    p.reason ?? '',
+    p.reviewed_by_name ?? '',
+    p.reviewed_at ?? '',
+    p.review_notes ?? '',
+  ]);
+
+  // An empty sheet reads as a broken export. Say which it is.
+  const permFooter: (string | number)[][] = permissionRows.length
+    ? []
+    : [['Nobody asked for permission in this period.'
+        + (permissionsExist ? '' : ' (This installation has no permission requests table.)')]];
+
+  const permSheet = XLSX.utils.aoa_to_sheet([
+    ...permBlock, PERM_HEADERS, ...permBody, ...permFooter,
+  ]);
+  permSheet['!cols'] = PERM_HEADERS.map(h => ({ wch: Math.max(h.length + 2, 10) }));
+  XLSX.utils.book_append_sheet(workbook, permSheet, 'Permissions');
 
   const buffer = Buffer.from(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   const filename = `attendance_summary_${fromDate}_to_${toDate}.xlsx`;
