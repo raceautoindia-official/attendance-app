@@ -1,6 +1,6 @@
 'use client';
 
-import { clearStoredUser } from './user';
+import { adoptServerRole, clearStoredUser } from './user';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -15,7 +15,20 @@ async function tryRefresh(): Promise<boolean> {
   if (_refreshing) return _refreshing;
 
   _refreshing = fetch('/api/auth/refresh', { method: 'POST' })
-    .then(r => r.ok)
+    .then(async r => {
+      if (!r.ok) return false;
+      // This endpoint joins the employee row for a FRESH role and returns it.
+      // Reading `r.ok` and discarding the body was half the reason a role
+      // change never reached the browser: the one moment the server tells us
+      // what somebody is now, we were throwing the answer away.
+      try {
+        const json = await r.json() as { data?: { role?: string } };
+        adoptServerRole(json?.data?.role);
+      } catch {
+        // A refresh that worked is still a refresh. Only the role is lost.
+      }
+      return true;
+    })
     .catch(() => false)
     .finally(() => { _refreshing = null; });
 

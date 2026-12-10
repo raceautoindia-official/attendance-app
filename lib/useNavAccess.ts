@@ -1,7 +1,9 @@
 'use client';
 
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useCurrentUser } from '@/lib/useCurrentUser';
+import { adoptServerRole } from '@/lib/user';
 import type { NavAccess } from '@/lib/nav';
 import type { ApiResponse } from '@/lib/types';
 
@@ -40,6 +42,15 @@ export function useNavAccess(): NavAccess {
     staleTime: 5 * 60_000,
     enabled: user !== null,
   });
+
+  // This answer already carries the role as the server sees it NOW, and the
+  // rail renders on every admin page - so it is also the cheapest place to
+  // notice that the stored role has gone stale. No extra request, and no
+  // waiting for an access token to expire before the interface catches up.
+  //
+  // Safe to re-run: adoptServerRole writes only when the value differs, so
+  // the write that triggers a re-render cannot trigger another one.
+  useEffect(() => { adoptServerRole(data?.legacyRole); }, [data?.legacyRole]);
 
   return data ?? provisional;
 }
