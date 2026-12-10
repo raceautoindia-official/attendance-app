@@ -204,6 +204,8 @@ export async function GET(request: NextRequest) {
     'Hours Worked',
     'Permission Hours',
     'Hours Credited',
+    'Hours Required',
+    'Short',
     'Status',
     'Auth Method',
     'Geofence Status',
@@ -263,6 +265,27 @@ export async function GET(request: NextRequest) {
     const hoursCredited =
       credited != null ? `${Math.floor(credited / 60)}h ${credited % 60}m` : '';
 
+    // The day's requirement, and what was left owed on it. Already fetched for
+    // the crediting above and then thrown away, which left the file showing
+    // hours worked with nothing to read them against. Blank, not zero, on a
+    // day that asked for nothing - a holiday is not a day somebody fell short.
+    const requiredMinutes =
+      row.required_minutes == null ? null : Number(row.required_minutes);
+    const hoursRequired =
+      requiredMinutes == null
+        ? ''
+        : `${Math.floor(requiredMinutes / 60)}h ${requiredMinutes % 60}m`;
+    // Measured against credited, not worked, so approved permission is not
+    // counted as time somebody owes back.
+    const shortMinutes =
+      requiredMinutes == null || credited == null
+        ? null
+        : Math.max(0, requiredMinutes - credited);
+    const hoursShort =
+      shortMinutes == null
+        ? ''
+        : `${Math.floor(shortMinutes / 60)}h ${shortMinutes % 60}m`;
+
     csvLines.push(
       [
         escapeCsvField(row.employee_name),
@@ -273,6 +296,8 @@ export async function GET(request: NextRequest) {
         escapeCsvField(hoursWorked),
         escapeCsvField(permissionHours),
         escapeCsvField(hoursCredited),
+        escapeCsvField(hoursRequired),
+        escapeCsvField(hoursShort),
         escapeCsvField(row.status),
         escapeCsvField(row.auth_method ?? ''),
         escapeCsvField(row.geofence_status ?? ''),

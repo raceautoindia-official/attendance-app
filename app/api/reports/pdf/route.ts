@@ -280,12 +280,23 @@ export async function GET(request: NextRequest) {
   const dayCounts = weekdayCounts(fromDate, toDate);
   let expectedTotal = 0;
   let employeesWithShift = 0;
+  // Kept per employee as well as in total, so the summary table can print what
+  // each person was asked for and what they still owe against it. An employee
+  // with no schedule is absent from this map and prints a dash, not a nought —
+  // there is no expectation for them to have fallen short of.
+  //
+  // Same helper, same inputs as lib/reportSummary.ts, which is what the screen
+  // and the Excel use. That is deliberate: a printed backlog that disagreed
+  // with the one on screen would be worse than no printed backlog at all.
+  const expectedBy = new Map<number, number>();
   for (const e of scopeEmployees) {
     const shifts = scopeShifts.get(e.id);
     if (totalShiftMinutes(shifts) == null) continue;
     employeesWithShift++;
     // Weekday by weekday — see expectedMinutesFor().
-    expectedTotal += expectedMinutesFor(shifts!, dayCounts, holidaysList);
+    const ownExpected = expectedMinutesFor(shifts!, dayCounts, holidaysList);
+    expectedBy.set(e.id, ownExpected);
+    expectedTotal += ownExpected;
   }
   const employeeCount = summaryMap.size;
   const workedTotal = Array.from(summaryMap.values()).reduce((s, e) => s + e.minutes, 0);
@@ -344,6 +355,22 @@ export async function GET(request: NextRequest) {
     return v ? String(v.lopInPeriod) : '—';
   };
 
+  // Hours asked for, and hours still owed against them. Clamped at zero: a
+  // month run long is overtime, not a negative backlog, and showing "-12h 0m"
+  // in a column headed Backlog reads as a debt rather than a credit.
+  const expectedCell = (id: number): string => {
+    const own = expectedBy.get(id);
+    return own == null ? '—' : hm(own);
+  };
+  const backlogMinutes = (id: number, credited: number): number | null => {
+    const own = expectedBy.get(id);
+    return own == null ? null : Math.max(0, own - credited);
+  };
+  const backlogCell = (id: number, credited: number): string => {
+    const owed = backlogMinutes(id, credited);
+    return owed == null ? '—' : hm(owed);
+  };
+
   // Summary table
   doc.setFontSize(13);
   doc.setFont('helvetica', 'bold');
@@ -363,6 +390,8 @@ export async function GET(request: NextRequest) {
     hm(s.minutes),
     hm(s.permissionMinutes),
     hm(s.creditedMinutes),
+    expectedCell(id),
+    backlogCell(id, s.creditedMinutes),
     s.workMode,
     s.updateDays.size ? String(s.updateDays.size) : '—',
   ]);
@@ -388,6 +417,17 @@ export async function GET(request: NextRequest) {
       hm(sum(s => s.minutes)),
       hm(sum(s => s.permissionMinutes)),
       hm(sum(s => s.creditedMinutes)),
+      hm(expectedTotal),
+      // Each person's own shortfall, added up — NOT expected-less-credited at
+      // company level. One person 20h ahead would otherwise cancel another
+      // person's 20h owed and the company would look square when somebody is
+      // short. Hours owed do not net off across people.
+      hm(
+        Array.from(summaryMap.entries()).reduce(
+          (n, [id, s]) => n + (backlogMinutes(id, s.creditedMinutes) ?? 0),
+          0,
+        ),
+      ),
       '', '',
     ]);
   }
@@ -395,16 +435,20 @@ export async function GET(request: NextRequest) {
   autoTable(doc, {
     head: [[
       'Employee', 'ID', 'Present', 'Late', 'Present + Late', 'Absent', 'Leave', 'LOP', 'Holiday', 'Week Off',
-      'Worked Hours', 'Permission', 'Credited Hours', 'Work Status', 'Updates',
+      'Worked Hours', 'Permission', 'Credited Hours', 'Expected', 'Backlog', 'Work Status', 'Updates',
     ]],
     body: summaryBody,
     startY: 48,
     theme: 'striped',
-    headStyles: { fillColor: [41, 128, 185], fontSize: 9, fontStyle: 'bold' },
-    styles: { fontSize: 9 },
+    // 17 columns on one landscape page. Dropped from 9pt to 8pt when 'Expected'
+    // and 'Backlog' went in: at 9pt the hour columns began wrapping onto two
+    // lines, which on a striped table reads as a row boundary in the wrong place.
+    headStyles: { fillColor: [41, 128, 185], fontSize: 8, fontStyle: 'bold' },
+    styles: { fontSize: 8 },
     // Day counts centred, hour totals right-aligned. These indices move
     // whenever a column is inserted above - 'Present + Late' at 4 pushed
-    // every later column along by one, and 'LOP' at 7 pushed them again.
+    // every later column along by one, 'LOP' at 7 pushed them again, and
+    // 'Expected'/'Backlog' at 13-14 now carry the hour alignment to 14.
     columnStyles: {
       2: { halign: 'center' },
       3: { halign: 'center' },
@@ -417,6 +461,8 @@ export async function GET(request: NextRequest) {
       10: { halign: 'right' },
       11: { halign: 'right' },
       12: { halign: 'right' },
+      13: { halign: 'right' },
+      14: { halign: 'right' },
     },
   });
 

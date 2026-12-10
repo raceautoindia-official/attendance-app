@@ -154,7 +154,7 @@ export async function GET(request: NextRequest) {
     'Worked Hours', 'Permission', 'Permission Approved', 'Permission Refused',
     'On Duty Approved', 'On Duty Not Approved',
     'Credited Hours', 'Overtime',
-    'Expected Hours', 'Avg / Day', 'Attendance %',
+    'Expected Hours', 'Backlog', 'Avg / Day', 'Attendance %',
   ];
 
   const dataRows = summary.map(r => {
@@ -193,6 +193,10 @@ export async function GET(request: NextRequest) {
       hm(credited),
       r.total_overtime_minutes > 0 ? hm(r.total_overtime_minutes) : '',
       r.expected_minutes != null ? hm(r.expected_minutes) : 'No shift',
+      // Expected less credited, clamped at zero. 'No shift' rather than blank
+      // or 0h, matching the column beside it: with no roster there is no
+      // expectation, so there is nothing to be behind on.
+      r.shortage_minutes != null ? hm(r.shortage_minutes) : 'No shift',
       r.days_with_hours > 0 ? hm(Math.round(credited / r.days_with_hours)) : '',
       r.attendance_percentage != null ? `${r.attendance_percentage}%` : '',
     ];
@@ -228,6 +232,14 @@ export async function GET(request: NextRequest) {
     ['On Duty Not Approved counts refused requests AND requests still waiting '
      + 'for a decision. Every request, with its status and who decided it, is '
      + 'on the Requests sheet.'],
+    // No company Backlog figure in the block above, deliberately. Hours owed do
+    // not net off between people: one person 20h ahead cancelling another's 20h
+    // owed would report a company that is square while somebody is short.
+    ['Backlog is Expected Hours less Credited Hours for that one person, and '
+     + 'never less than zero - a month run long shows under Overtime instead. '
+     + 'It is per employee on purpose: hours owed by one person are not settled '
+     + 'by another person working late, so there is no company Backlog line. '
+     + 'For the overall position compare Expected Hours with Credited Hours above.'],
     [],
   ];
 
