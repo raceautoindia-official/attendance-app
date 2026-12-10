@@ -29,6 +29,21 @@ import {
 } from '@/lib/employeeDetails';
 import type { AttendanceRecord } from '@/lib/types';
 
+/** A request the admin refused, or has not decided — see the query below. */
+interface UnapprovedRequest {
+  on_date: string;
+  name: string;
+  emp_id: string;
+  from_time: string | null;
+  to_time: string | null;
+  minutes: number | null;
+  request_type: string;
+  status: string;
+  reason: string | null;
+  review_notes: string | null;
+  reviewed_by_name: string | null;
+}
+
 interface AttendanceRow extends AttendanceRecord {
   employee_name: string;
   employee_emp_id: string;
@@ -152,6 +167,43 @@ export async function GET(request: NextRequest) {
       ],
     ),
   ]);
+
+  // WHAT WAS ASKED FOR AND NOT GRANTED.
+  //
+  // The printed report has always shown approved permission as a number of
+  // hours and nothing else, so an on-duty request that was refused - or that
+  // nobody ever decided - left no trace in the document the month is signed
+  // off from. 'Not granted' therefore means refused OR still pending:
+  // withdrawn is excluded, because the employee took that one back themselves.
+  //
+  // Scoped exactly like the tables around it: same employee filter, and a
+  // manager sees their own people only.
+  const unapproved: UnapprovedRequest[] = permissionsAvailable
+    ? await query<UnapprovedRequest>(
+        `SELECT DATE_FORMAT(pr.permission_date, '%Y-%m-%d') AS on_date,
+                e.name, e.emp_id,
+                TIME_FORMAT(pr.start_time, '%H:%i') AS from_time,
+                TIME_FORMAT(pr.end_time, '%H:%i')   AS to_time,
+                pr.minutes,
+                ${hasType ? 'pr.request_type' : "'permission'"} AS request_type,
+                pr.status, pr.reason, pr.review_notes,
+                rb.name AS reviewed_by_name
+           FROM permission_requests pr
+           JOIN employees e ON e.id = pr.employee_id
+           LEFT JOIN employees rb ON rb.id = pr.reviewed_by
+          WHERE pr.permission_date BETWEEN ? AND ?
+            AND pr.status IN ('rejected', 'pending')
+            AND e.is_active = TRUE
+            ${employeeFilterId !== null ? 'AND e.id = ?' : ''}
+            ${auth.role === 'manager' ? 'AND e.manager_id = ?' : ''}
+          ORDER BY pr.permission_date ASC, e.name ASC, pr.start_time ASC`,
+        [
+          fromDate, toDate,
+          ...(employeeFilterId !== null ? [employeeFilterId] : []),
+          ...(auth.role === 'manager' ? [auth.id] : []),
+        ],
+      )
+    : [];
 
   // Build per-employee summary
   // Fetched once, before the tally, because the loop needs it to tell a
@@ -417,6 +469,51 @@ export async function GET(request: NextRequest) {
     headStyles: { fillColor: [41, 128, 185], fontSize: 8, fontStyle: 'bold' },
     styles: { fontSize: 8 },
   });
+
+  // ---------------------------------------------------------------------------
+  // Requests not granted — its own table, after the Detail, and only when
+  // there are any. An empty table under a heading reads as a fault; silence
+  // when there is nothing to report does not.
+  // ---------------------------------------------------------------------------
+  if (unapproved.length > 0) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const detailEndY: number = (doc as any).lastAutoTable?.finalY ?? 48;
+    let reqStartY: number;
+    if (pageHeight - detailEndY < 40) {
+      doc.addPage();
+      reqStartY = 14;
+    } else {
+      reqStartY = detailEndY + 12;
+    }
+
+    doc.setFontSize(13);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Requests Not Granted', 14, reqStartY - 4);
+
+    autoTable(doc, {
+      head: [[
+        'Date', 'Employee', 'ID', 'Asked for', 'From', 'To', 'Minutes',
+        'Outcome', 'Reason given', 'Decided by', 'Note from the reviewer',
+      ]],
+      body: unapproved.map(r => [
+        r.on_date,
+        r.name,
+        r.emp_id,
+        r.request_type === 'on_duty' ? 'On duty (working away)' : 'Permission (time off)',
+        r.from_time ?? '—',
+        r.to_time ?? '—',
+        Number(r.minutes ?? 0),
+        r.status === 'rejected' ? 'Refused' : 'Still waiting for a decision',
+        r.reason ?? '—',
+        r.reviewed_by_name ?? '—',
+        r.review_notes ?? '—',
+      ]),
+      startY: reqStartY,
+      theme: 'striped',
+      headStyles: { fillColor: [192, 57, 43], fontSize: 8, fontStyle: 'bold' },
+      styles: { fontSize: 8 },
+    });
+  }
 
   const totalPages = doc.getNumberOfPages();
   const footer = `Timeline: calendar ${Number(periodRow?.total_days ?? 0)} | weekly off ${Number(periodRow?.weekend_days ?? 0)} | holidays ${Number(periodRow?.festive_holidays ?? 0)} | working ${workingDays} | leave ${Number(leaveRow?.leave_days ?? 0)}`;

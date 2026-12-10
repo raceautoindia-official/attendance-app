@@ -125,8 +125,13 @@ interface Shift {
   working_days?: string[];
 }
 
+type PermissionRequestType = 'permission' | 'on_duty';
+
 interface PermissionRow {
   id: number;
+  /** Optional because a server without the on-duty migration omits it; the
+   *  API aliases a literal 'permission' when the column is absent. */
+  request_type?: PermissionRequestType;
   permission_date: string;
   start_time: string;
   end_time: string;
@@ -527,6 +532,14 @@ export default function DashboardScreen({ onLogout }: { onLogout: () => void }) 
     const h12 = h % 12 === 0 ? 12 : h % 12;
     return `${h12}:${m[2]} ${suffix}`;
   };
+  // Permission or on duty. Two different things behind one form, because to
+  // the employee both are "I will not be at my desk between these hours" and
+  // the only difference is who the time belongs to: 'permission' is personal
+  // time off that uses the monthly quota and tops the day back up, 'on_duty'
+  // is company work away from the site that uses no quota, earns no credited
+  // minutes (the real clocked hours already count) and — once approved — stops
+  // the phone clocking them out for leaving the geofence.
+  const [permType, setPermType] = useState<PermissionRequestType>('permission');
   const [permReason, setPermReason] = useState('');
   const [permError, setPermError] = useState<string | null>(null);
   const [permBusy, setPermBusy] = useState(false);
@@ -1094,8 +1107,9 @@ export default function DashboardScreen({ onLogout }: { onLogout: () => void }) 
             : 'You are not at your work site',
           `${e.message}
 
-If you are working away from the site today, ask your `
-            + 'manager to approve on-duty work for you.',
+If you are working away from the site today, you can ask for `
+            + 'it yourself: scroll down to Permission & On Duty, tap Apply and '
+            + 'choose On duty. An admin approves it.',
           [{ text: 'OK' }],
         );
         return;
@@ -1186,6 +1200,8 @@ If you are working away from the site today, ask your `
 
   const handleApplyPermission = async () => {
     setPermError(null);
+    const isOnDuty = permType === 'on_duty';
+    const what = isOnDuty ? 'An on-duty request' : 'Permission';
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(permDate.trim())) {
       setPermError('Date must be YYYY-MM-DD');
@@ -1202,20 +1218,27 @@ If you are working away from the site today, ask your `
     }
     if (permissionBalance) {
       if (minutes < permissionBalance.min_minutes_per_request) {
-        setPermError(`Permission must be at least ${minutesToHours(permissionBalance.min_minutes_per_request)}`);
+        setPermError(`${what} must be at least ${minutesToHours(permissionBalance.min_minutes_per_request)}`);
         return;
       }
-      if (minutes > permissionBalance.max_minutes_per_request) {
-        setPermError(`A single permission cannot exceed ${minutesToHours(permissionBalance.max_minutes_per_request)}`);
-        return;
-      }
-      if (minutes > permissionBalance.remaining_minutes) {
-        setPermError(
-          permissionBalance.remaining_minutes <= 0
-            ? "This month's permission hours are used up"
-            : `Only ${minutesToHours(permissionBalance.remaining_minutes)} left this month`,
-        );
-        return;
+      // The per-request cap and the monthly quota are limits on TIME OFF. On
+      // duty is work, so neither applies — a day-long client visit is normal
+      // and must not be refused for exceeding a permission allowance it never
+      // touches. Mirrors the same rule in components/PermissionHoursCard.tsx
+      // and in the server's own check.
+      if (!isOnDuty) {
+        if (minutes > permissionBalance.max_minutes_per_request) {
+          setPermError(`A single permission cannot exceed ${minutesToHours(permissionBalance.max_minutes_per_request)}`);
+          return;
+        }
+        if (minutes > permissionBalance.remaining_minutes) {
+          setPermError(
+            permissionBalance.remaining_minutes <= 0
+              ? "This month's permission hours are used up"
+              : `Only ${minutesToHours(permissionBalance.remaining_minutes)} left this month`,
+          );
+          return;
+        }
       }
     }
 
@@ -1224,6 +1247,7 @@ If you are working away from the site today, ask your `
       await apiFetch('/api/permissions', {
         method: 'POST',
         body: {
+          request_type: permType,
           permission_date: permDate.trim(),
           start_time: permStart24,
           end_time: permEnd24,
@@ -1234,7 +1258,8 @@ If you are working away from the site today, ask your `
       setPermStart24(null);
       setPermEnd24(null);
       setPermReason('');
-      toast('Permission sent for approval ✓');
+      setPermType('permission');
+      toast(isOnDuty ? 'On-duty request sent for approval ✓' : 'Permission sent for approval ✓');
       await loadPermissions();
     } catch (e) {
       setPermError(e instanceof Error ? e.message : 'Failed to apply');
@@ -1246,7 +1271,8 @@ If you are working away from the site today, ask your `
   const handleCancelPermission = (row: PermissionRow) => {
     Alert.alert(
       'Withdraw request',
-      `Cancel the permission on ${dateDMY(row.permission_date)} (${clock12(row.start_time.slice(0, 5))} – ${clock12(row.end_time.slice(0, 5))})?`,
+      `Cancel the ${row.request_type === 'on_duty' ? 'on-duty request' : 'permission'} on `
+      + `${dateDMY(row.permission_date)} (${clock12(row.start_time.slice(0, 5))} – ${clock12(row.end_time.slice(0, 5))})?`,
       [
         { text: 'Keep', style: 'cancel' },
         {
@@ -1654,9 +1680,9 @@ If you are working away from the site today, ask your `
         <View style={[styles.card, { marginTop: 20 }]}>
           <View style={styles.permHeader}>
             <View style={styles.permHeaderText}>
-              <Text style={styles.cardTitle}>Permission Hours</Text>
+              <Text style={styles.cardTitle}>Permission &amp; On Duty</Text>
               <Text style={styles.permSubtitle}>
-                Short time off inside a working day. Approved hours count towards your day&apos;s hours.
+                Short time off inside a working day, or official work away from the site. An admin approves either.
               </Text>
             </View>
             <TouchableOpacity
@@ -1664,7 +1690,12 @@ If you are working away from the site today, ask your `
               // The CALENDAR date: `today` is the work date, which until 07:00
               // is still yesterday — so an early-morning request opened on the
               // wrong day, with the "Today" chip not even highlighted.
-              onPress={() => { setPermError(null); setPermDate(istCalendarYmd(new Date())); setPermFormOpen(o => !o); }}
+              onPress={() => {
+                setPermError(null);
+                setPermType('permission');
+                setPermDate(istCalendarYmd(new Date()));
+                setPermFormOpen(o => !o);
+              }}
               activeOpacity={0.85}
             >
               <Text style={styles.permApplyText}>{permFormOpen ? 'Close' : 'Apply'}</Text>
@@ -1690,6 +1721,37 @@ If you are working away from the site today, ask your `
 
           {permFormOpen && (
             <View style={styles.permForm}>
+              {/* WHICH KIND, first and before anything else. The rest of the
+                  form is identical for both, so asking afterwards would mean
+                  filling it in under one set of rules and being refused under
+                  the other. */}
+              <Text style={styles.permFieldLabel}>What is this for?</Text>
+              <View style={styles.permTypeRow}>
+                {([
+                  ['permission', 'Permission', 'Personal time off'],
+                  ['on_duty', 'On duty', 'Work away from the site'],
+                ] as const).map(([key, title, sub]) => (
+                  <TouchableOpacity
+                    key={key}
+                    style={[styles.permTypeBtn, permType === key && styles.permTypeBtnOn]}
+                    onPress={() => { setPermType(key); setPermError(null); }}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={[styles.permTypeTitle, permType === key && styles.permTypeTitleOn]}>
+                      {title}
+                    </Text>
+                    <Text style={[styles.permTypeSub, permType === key && styles.permTypeSubOn]}>
+                      {sub}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              {permType === 'on_duty' && (
+                <Text style={styles.permTypeNote}>
+                  Does not use your permission hours. Once it is approved the app will not clock
+                  you out for leaving the work site during these hours.
+                </Text>
+              )}
               <Text style={styles.permFieldLabel}>Date</Text>
               <TouchableOpacity style={styles.permInput} onPress={() => setPermDateOpen(true)}>
                 <Text style={styles.permDateText}>{permDateLabel}</Text>
@@ -1763,7 +1825,7 @@ If you are working away from the site today, ask your `
                 style={[styles.permInput, styles.permReasonInput]}
                 value={permReason}
                 onChangeText={setPermReason}
-                placeholder="Bank work, doctor visit…"
+                placeholder={permType === 'on_duty' ? 'Client visit, site inspection…' : 'Bank work, doctor visit…'}
                 placeholderTextColor={colors.textFaint}
                 multiline
                 maxLength={500}
@@ -1782,17 +1844,27 @@ If you are working away from the site today, ask your `
               >
                 {permBusy
                   ? <ActivityIndicator color="#fff" />
-                  : <Text style={styles.saveBtnText}>Submit for Approval</Text>}
+                  : (
+                    <Text style={styles.saveBtnText}>
+                      {permType === 'on_duty' ? 'Submit On-Duty Request' : 'Submit for Approval'}
+                    </Text>
+                  )}
               </TouchableOpacity>
             </View>
           )}
 
           {permissions.length === 0 ? (
-            <Text style={styles.empty}>No permission requests this month.</Text>
+            <Text style={styles.empty}>No permission or on-duty requests this month.</Text>
           ) : (
             permissions.map(p => (
               <View key={p.id} style={styles.permRow}>
                 <View style={styles.permRowMain}>
+                  {/* Which kind, on the row. Two requests for the same hours
+                      mean very different things and the status alone does not
+                      say which was asked for. */}
+                  <Text style={styles.permRowTag}>
+                    {p.request_type === 'on_duty' ? 'On duty' : 'Permission'}
+                  </Text>
                   <Text style={styles.permRowTitle}>
                     {dateDMY(p.permission_date)} · {clock12(p.start_time.slice(0, 5))} – {clock12(p.end_time.slice(0, 5))}
                   </Text>
@@ -2087,7 +2159,23 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
+  permTypeRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  permTypeBtn: {
+    flex: 1, borderWidth: 1, borderColor: colors.borderInput,
+    backgroundColor: colors.bg, borderRadius: 10,
+    paddingVertical: 10, paddingHorizontal: 12,
+  },
+  permTypeBtnOn: { backgroundColor: colors.brand, borderColor: colors.brand },
+  permTypeTitle: { color: colors.text, fontSize: 14, fontWeight: '700' },
+  permTypeTitleOn: { color: '#ffffff' },
+  permTypeSub: { color: colors.textMuted, fontSize: 11, marginTop: 2, lineHeight: 15 },
+  permTypeSubOn: { color: 'rgba(255,255,255,0.85)' },
+  permTypeNote: { color: colors.accent, fontSize: 12, lineHeight: 17, marginBottom: 12 },
   permRowMain: { flex: 1 },
+  permRowTag: {
+    color: colors.textLabel, fontSize: 10, fontWeight: '700',
+    letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 2,
+  },
   permRowTitle: { color: colors.text, fontSize: 13, fontWeight: '600' },
   permRowSub: { color: colors.textMuted, fontSize: 12, marginTop: 3, lineHeight: 16 },
   permRowRight: { alignItems: 'flex-end' },

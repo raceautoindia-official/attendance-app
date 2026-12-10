@@ -121,14 +121,27 @@ export async function GET(request: NextRequest) {
 
   // Per person, for the two new columns on the Summary sheet. Counted here
   // from rows already fetched rather than asked of the database again.
-  // On-duty is working away from the site, not time off, so it is not tallied
-  // beside the permission hours - it would read as leave somebody took.
-  const tally = new Map<string, { approved: number; refused: number }>();
+  //
+  // ON DUTY IS COUNTED SEPARATELY, not folded in beside the permission hours:
+  // it is work away from the site, and a reader who saw it added to time off
+  // would read it as leave somebody took.
+  //
+  // Its second column is NOT APPROVED rather than Refused, and deliberately
+  // counts the still-waiting with the refused. Both mean the same thing on the
+  // ground - the person was away from the site without an admin having said
+  // yes - and a request nobody ever got round to deciding is exactly the one
+  // that must not vanish from a month-end report.
+  const EMPTY = { approved: 0, refused: 0, odApproved: 0, odNotApproved: 0 };
+  const tally = new Map<string, typeof EMPTY>();
   for (const p of permissionRows) {
-    if (p.request_type !== 'permission') continue;
-    const t = tally.get(p.emp_id) ?? { approved: 0, refused: 0 };
-    if (p.status === 'approved') t.approved += 1;
-    else if (p.status === 'rejected') t.refused += 1;
+    const t = tally.get(p.emp_id) ?? { ...EMPTY };
+    if (p.request_type === 'on_duty') {
+      if (p.status === 'approved') t.odApproved += 1;
+      else if (p.status === 'rejected' || p.status === 'pending') t.odNotApproved += 1;
+    } else {
+      if (p.status === 'approved') t.approved += 1;
+      else if (p.status === 'rejected') t.refused += 1;
+    }
     tally.set(p.emp_id, t);
   }
 
@@ -138,6 +151,7 @@ export async function GET(request: NextRequest) {
     'Calendar Days', 'Working Days', 'Weekly Offs', 'Holidays',
     'Present', 'Late (days)', 'Late (h m)', 'Present + Late', 'Absent',
     'Worked Hours', 'Permission', 'Permission Approved', 'Permission Refused',
+    'On Duty Approved', 'On Duty Not Approved',
     'Credited Hours', 'Overtime',
     'Expected Hours', 'Avg / Day', 'Attendance %',
   ];
@@ -166,6 +180,8 @@ export async function GET(request: NextRequest) {
       r.total_permission_minutes ? hm(r.total_permission_minutes) : '',
       tally.get(r.emp_id)?.approved ?? 0,
       tally.get(r.emp_id)?.refused ?? 0,
+      tally.get(r.emp_id)?.odApproved ?? 0,
+      tally.get(r.emp_id)?.odNotApproved ?? 0,
       hm(credited),
       r.total_overtime_minutes > 0 ? hm(r.total_overtime_minutes) : '',
       r.expected_minutes != null ? hm(r.expected_minutes) : 'No shift',
@@ -190,6 +206,13 @@ export async function GET(request: NextRequest) {
     ['Present (days)', totals.days_present, 'Late (days)', totals.days_late,
      'Present + Late', totals.days_present + totals.days_late],
     ['Absent (days)', totals.days_absent, 'Overtime Hours', hm(totals.overtime_minutes)],
+    [],
+    // Said here rather than left to the column heading, because "not approved"
+    // covering the still-waiting is the one thing a reader would otherwise get
+    // wrong - and getting it wrong understates the problem.
+    ['On Duty Not Approved counts refused requests AND requests still waiting '
+     + 'for a decision. Every request, with its status and who decided it, is '
+     + 'on the Requests sheet.'],
     [],
   ];
 
@@ -248,7 +271,10 @@ export async function GET(request: NextRequest) {
     ...permBlock, PERM_HEADERS, ...permBody, ...permFooter,
   ]);
   permSheet['!cols'] = PERM_HEADERS.map(h => ({ wch: Math.max(h.length + 2, 10) }));
-  XLSX.utils.book_append_sheet(workbook, permSheet, 'Permissions');
+  // 'Requests', not 'Permissions': the sheet holds on-duty requests too, and a
+  // tab that names only one of the two is where an on-duty request goes to be
+  // overlooked.
+  XLSX.utils.book_append_sheet(workbook, permSheet, 'Requests');
 
   const buffer = Buffer.from(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   const filename = `attendance_summary_${fromDate}_to_${toDate}.xlsx`;

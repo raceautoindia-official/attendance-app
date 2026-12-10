@@ -244,6 +244,29 @@ FROM (
    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'permission_requests'
 ) t;
 
+-- The column the phone's "On duty" button needs. Without it /api/permissions
+-- answers 503 and names this migration, which is a poor way to find out.
+-- The index is checked too: 2026-08-10_production_deploy adds the COLUMN
+-- guarded but not the index, so column-without-index is a real state and
+-- PARTIAL is the honest answer for it.
+SELECT
+  '2026-08-07_add_on_duty_requests' AS migration,
+  CASE WHEN cols = 1 AND idx = 1 THEN 'APPLIED'
+       WHEN cols = 0 AND idx = 0 THEN 'MISSING'
+       ELSE 'PARTIAL' END AS result,
+  CONCAT(cols, '/1 columns, ', idx, '/1 indexes') AS detail
+FROM (
+  SELECT
+    (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'permission_requests'
+        AND COLUMN_NAME = 'request_type') AS cols,
+    (SELECT COUNT(DISTINCT INDEX_NAME) FROM INFORMATION_SCHEMA.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'permission_requests'
+        AND INDEX_NAME = 'idx_permission_requests_type_date') AS idx
+) t;
+
 SELECT
   '2026-08-08_add_device_binding' AS migration,
   CASE WHEN total = 1 THEN 'APPLIED' ELSE 'MISSING' END AS result,
