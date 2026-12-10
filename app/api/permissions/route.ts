@@ -482,6 +482,7 @@ export async function POST(request: NextRequest) {
     performed_by: auth.id,
     details: {
       employee_id: targetEmployeeId,
+      request_type: requestType,
       permission_date,
       start_time: startSql,
       end_time: endSql,
@@ -508,8 +509,8 @@ export async function POST(request: NextRequest) {
     {
       success: true,
       message: autoApprove
-        ? `Permission of ${formatMinutes(minutes)} recorded and approved`
-        : `Permission of ${formatMinutes(minutes)} submitted for approval`,
+        ? `${isOnDuty ? 'On-duty work' : 'Permission'} of ${formatMinutes(minutes)} recorded and approved`
+        : `${isOnDuty ? 'On-duty request' : 'Permission'} of ${formatMinutes(minutes)} submitted for approval`,
       data: {
         permission: created!,
         balance: await getMonthlyBalance(targetEmployeeId, permission_date),
