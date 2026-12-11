@@ -196,31 +196,47 @@ export async function GET(request: NextRequest) {
 
   const total = Number(countRow?.total ?? 0);
 
-  // TOTAL PERMISSION HOURS PER EMPLOYEE, over the same filter.
+  // TOTAL HOURS PER EMPLOYEE, over the same filter, SPLIT BY TYPE.
   //
   // The list is a page of individual requests, which never answers "how much
   // has this person taken" — the question a monthly review actually asks. Only
   // APPROVED minutes are totalled: a pending or rejected request is not time
   // anybody has had.
   //
+  // The split is the point. This total used to sum every approved row under
+  // the heading "Permission hours taken", so an approved ON-DUTY request —
+  // work done away from the office, not time off — was reported as permission
+  // the person had taken. Somebody who had never asked for a minute of
+  // permission showed hours of it. Every other screen in the app already
+  // separates the two with timeOffOnly(); this one total did not, which is
+  // precisely why it disagreed with the reports.
+  //
   // Deliberately NOT limited to the current page: the totals are for the
   // filter, so page two does not report different numbers from page one.
+  const onDutyCol = await hasOnDutyColumn();
+  // Before the migration every row was time off, so everything counts as
+  // permission and nothing as on-duty.
+  const isTimeOff = onDutyCol ? "pr.request_type = 'permission'" : 'TRUE';
+  const isOnDuty = onDutyCol ? "pr.request_type = 'on_duty'" : 'FALSE';
   const totalsRows = await query<{
     employee_id: number; employee_name: string; emp_id: string;
     approved_minutes: number; approved_count: number;
+    on_duty_minutes: number; on_duty_count: number;
     pending_count: number; rejected_count: number;
   }>(
     `SELECT pr.employee_id,
             e.name AS employee_name, e.emp_id,
-            COALESCE(SUM(CASE WHEN pr.status = 'approved' THEN pr.minutes ELSE 0 END), 0) AS approved_minutes,
-            COALESCE(SUM(pr.status = 'approved'), 0) AS approved_count,
+            COALESCE(SUM(CASE WHEN pr.status = 'approved' AND ${isTimeOff} THEN pr.minutes ELSE 0 END), 0) AS approved_minutes,
+            COALESCE(SUM(pr.status = 'approved' AND ${isTimeOff}), 0) AS approved_count,
+            COALESCE(SUM(CASE WHEN pr.status = 'approved' AND ${isOnDuty} THEN pr.minutes ELSE 0 END), 0) AS on_duty_minutes,
+            COALESCE(SUM(pr.status = 'approved' AND ${isOnDuty}), 0) AS on_duty_count,
             COALESCE(SUM(pr.status = 'pending'), 0)  AS pending_count,
             COALESCE(SUM(pr.status = 'rejected'), 0) AS rejected_count
        FROM permission_requests pr
        JOIN employees e ON e.id = pr.employee_id
        ${where}
       GROUP BY pr.employee_id, e.name, e.emp_id
-      ORDER BY approved_minutes DESC, e.name ASC`,
+      ORDER BY approved_minutes DESC, on_duty_minutes DESC, e.name ASC`,
     params,
   );
   const employee_totals = totalsRows.map(t => ({
@@ -229,6 +245,8 @@ export async function GET(request: NextRequest) {
     emp_id: t.emp_id,
     approved_minutes: Number(t.approved_minutes),
     approved_count: Number(t.approved_count),
+    on_duty_minutes: Number(t.on_duty_minutes),
+    on_duty_count: Number(t.on_duty_count),
     pending_count: Number(t.pending_count),
     rejected_count: Number(t.rejected_count),
   }));

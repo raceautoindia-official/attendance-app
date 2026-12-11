@@ -122,6 +122,8 @@ export default function PermissionsPage() {
           employee_name: string;
           emp_id: string;
           approved_minutes: number;
+          on_duty_minutes: number;
+          on_duty_count: number;
           approved_count: number;
           pending_count: number;
           rejected_count: number;
@@ -299,16 +301,26 @@ export default function PermissionsPage() {
         </div>
       </div>
 
-      {/* TOTAL PERMISSION HOURS PER EMPLOYEE, over whatever filter is set.
+      {/* APPROVED HOURS PER EMPLOYEE, over whatever filter is set.
           The list below is a page of individual requests and never answered
           "how much has this person taken", which is the question a month-end
           review actually asks. Only APPROVED minutes count: a pending or
-          rejected request is not time anybody has had. */}
+          rejected request is not time anybody has had.
+          Permission and on-duty are reported as two separate figures: they
+          were summed into one before, which credited people with time off
+          they had never requested. */}
       {!isLoading && employeeTotals.length > 0 && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
           <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-700">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Permission hours taken — approved only, for this filter
+              Approved hours, for this filter
+            </p>
+            {/* Spelled out because the two used to be added together here, and
+                somebody who had only ever been on duty was shown hours of
+                "permission taken" they had never asked for. */}
+            <p className="mt-0.5 text-xs font-normal normal-case text-slate-400">
+              Permission is time off. On duty is work done away from the office — it is not time off,
+              and it is counted separately.
             </p>
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-700/50">
@@ -320,12 +332,20 @@ export default function PermissionsPage() {
                   </span>
                   <span className="ml-2 text-xs text-slate-400">{t.emp_id}</span>
                 </div>
-                <div className="flex items-center gap-4 text-xs">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
                   <span className="tabular-nums font-semibold text-blue-600 dark:text-blue-400">
-                    {Math.floor(t.approved_minutes / 60)}h {t.approved_minutes % 60}m
+                    {Math.floor(t.approved_minutes / 60)}h {t.approved_minutes % 60}m permission
                   </span>
+                  {/* Shown only when there is on-duty to show, so the common
+                      case stays as short as it was. */}
+                  {t.on_duty_minutes > 0 && (
+                    <span className="tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                      {Math.floor(t.on_duty_minutes / 60)}h {t.on_duty_minutes % 60}m on duty
+                    </span>
+                  )}
                   <span className="text-slate-400 tabular-nums">
                     {t.approved_count} approved
+                    {t.on_duty_count > 0 && ` · ${t.on_duty_count} on duty`}
                     {t.pending_count > 0 && ` · ${t.pending_count} pending`}
                     {t.rejected_count > 0 && ` · ${t.rejected_count} rejected`}
                   </span>
