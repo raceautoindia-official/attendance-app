@@ -93,15 +93,25 @@ export default function EmployeesPage() {
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  // Which staff the list is for. 'active' by default: this is a list of the
+  // people who work here, and somebody who left two years ago sitting between
+  // two current colleagues is noise on every reading of it. They were never
+  // hidden before — only tagged with a grey badge — which meant the count at
+  // the bottom of the page was not the headcount anybody meant.
+  const [status, setStatus] = useState<'active' | 'inactive' | 'all'>('active');
   const [addOpen, setAddOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<EmpRow | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['employees', { page, search }],
+    queryKey: ['employees', { page, search, status }],
     queryFn: async () => {
       const params = new URLSearchParams({ page: String(page), limit: '25' });
       if (search) params.set('search', search);
+      // Omitted entirely for 'all' — the API treats any value other than
+      // 'true' as false, so sending it with an empty value would silently
+      // return only the people who have left.
+      if (status !== 'all') params.set('is_active', status === 'active' ? 'true' : 'false');
       const res = await fetch(`/api/employees?${params}`);
       return res.json() as Promise<ApiResponse<{
         employees: EmpRow[];
@@ -390,6 +400,20 @@ export default function EmployeesPage() {
           onChange={e => { setSearch(e.target.value); setPage(1); }}
           className="sm:max-w-xs"
         />
+        {/* Deliberately a visible control set to "Active only" rather than a
+            silent default. People who have left are not deleted — they keep
+            their attendance history — so they must stay reachable, and the way
+            to reach them should be on screen rather than remembered. */}
+        <select
+          aria-label="Show which employees"
+          value={status}
+          onChange={e => { setStatus(e.target.value as typeof status); setPage(1); }}
+          className={`${selectClass} sm:w-48`}
+        >
+          <option value="active">Active only</option>
+          <option value="inactive">Inactive only</option>
+          <option value="all">Active + inactive</option>
+        </select>
         {isSuperAdmin && (
           <div className="flex gap-2 sm:ml-auto">
             <Button data-tour="employee-new" onClick={() => { setGeneratedPin(null); setAddOpen(true); }}>
@@ -407,6 +431,15 @@ export default function EmployeesPage() {
         <div className="flex justify-center py-12"><Spinner /></div>
       ) : (
         <>
+          {/* Says out loud which group is on screen and how many there are, so
+              the number here is never mistaken for the whole headcount. */}
+          {pagination && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {pagination.total} {status === 'active' ? 'active' : status === 'inactive' ? 'inactive' : 'active and inactive'}
+              {pagination.total === 1 ? ' employee' : ' employees'}
+              {search ? ` matching "${search}"` : ''}
+            </p>
+          )}
           <Table
             columns={[
               {
@@ -487,7 +520,15 @@ export default function EmployeesPage() {
             ]}
             data={employees as object[]}
             onRowClick={r => setExpandedId(expandedId === (r as EmpRow).id ? null : (r as EmpRow).id)}
-            emptyMessage="No employees found."
+            // Names the filter, because an empty list otherwise reads as
+            // "the data is gone" rather than "nobody matches this choice".
+            emptyMessage={
+              search
+                ? `No ${status === 'inactive' ? 'inactive ' : status === 'active' ? 'active ' : ''}employee matches "${search}".`
+                : status === 'inactive'
+                  ? 'Nobody has been deactivated — everyone on the list is still working here.'
+                  : 'No employees found.'
+            }
           />
 
           {/* Expanded detail */}
