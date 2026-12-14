@@ -17,6 +17,7 @@ import {
   Modal,
 } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import Constants from 'expo-constants';
 import { WebView } from 'react-native-webview';
 import * as Location from 'expo-location';
 import { apiFetch, logout, ApiError } from '../api/client';
@@ -83,6 +84,24 @@ const STATUS_BAR_PAD = Platform.OS === 'android'
   ? Math.max(StatusBar.currentHeight ?? 0, 36)
   : 0;
 const TZ = 'Asia/Kolkata'; // all dates/times shown in IST, matching the web app
+
+// WHICH BUILD IS THIS PHONE RUNNING.
+//
+// The app never said, anywhere. Diagnosing anything therefore began with a
+// guess, and the guess was usually wrong: phones carried the August build
+// for three months while the fixes everyone was discussing sat in a release
+// nobody had installed. "Clock Out spins for ever" and "the app logs me out"
+// were both answered the same way in the end — an old version — and both took
+// far longer to answer than they should have.
+//
+// Read from the native build, not from anything the server sends, so it
+// describes the binary actually installed.
+//
+// The build number is shown next to the version because it is assigned per
+// build machine: two APKs can both call themselves 1.4.34 and not be the same
+// file, and that number is what tells them apart.
+const APP_VERSION = Constants.expoConfig?.version ?? 'unknown';
+const APP_BUILD = Constants.platform?.android?.versionCode ?? null;
 
 interface TodaySession {
   in_utc: string;
@@ -2014,6 +2033,14 @@ If you are working away from the site today, you can ask for `
             ))
           )}
         </View>
+
+        {/* Version, at the foot of the page where an About line belongs.
+            Deliberately plain text and no new dependency: a copy button would
+            mean pulling in expo-clipboard, and the whole point of this line is
+            that it has to be readable on the build already installed. */}
+        <Text style={styles.versionLine} selectable>
+          Attendance v{APP_VERSION}{APP_BUILD == null ? '' : ` (build ${APP_BUILD})`}
+        </Text>
       </ScrollView>
     </View>
   );
@@ -2098,6 +2125,12 @@ const styles = StyleSheet.create({
   histCell: { color: colors.textLabel, fontSize: 13 },
   histHrs: { color: colors.text, fontWeight: '700' },
   histPermission: { color: colors.accent, fontSize: 11, marginTop: 2 },
+  versionLine: {
+    color: colors.textFaint,
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 24,
+  },
   empty: { color: colors.textMuted, fontSize: 14, paddingVertical: 12 },
 
   // --- Permission hours ------------------------------------------------------
