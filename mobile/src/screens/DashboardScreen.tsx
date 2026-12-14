@@ -94,8 +94,17 @@ const TZ = 'Asia/Kolkata'; // all dates/times shown in IST, matching the web app
 // were both answered the same way in the end — an old version — and both took
 // far longer to answer than they should have.
 //
-// Read from the native build, not from anything the server sends, so it
-// describes the binary actually installed.
+// Read from the config baked in at build time, never from the server, so it
+// describes the binary actually installed. There is no expo-updates in this
+// project, so nothing can change these at runtime.
+//
+// WHEN BUMPING THE VERSION, mind the second copy. mobile/app.json is the
+// tracked source and is what these constants read. mobile/android/ is prebuild
+// output — gitignored, generated — and app/build.gradle inside it hardcodes
+// versionCode and versionName. Prebuild does NOT rewrite them on a machine
+// where that folder already exists, so bumping app.json alone produces an APK
+// whose Android manifest still says the old version while this line claims the
+// new one. Bump both, or re-run prebuild clean.
 //
 // The build number is shown next to the version because it is assigned per
 // build machine: two APKs can both call themselves 1.4.34 and not be the same
