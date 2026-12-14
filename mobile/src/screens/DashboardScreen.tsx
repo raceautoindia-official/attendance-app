@@ -374,8 +374,36 @@ async function warmUpLocation(): Promise<void> {
 async function getCoords(
   { allowUnknown = false }: { allowUnknown?: boolean } = {},
 ): Promise<FixPayload> {
-  const perm = await Location.requestForegroundPermissionsAsync();
-  if (perm.status !== 'granted') {
+  // PERMISSION, WITHOUT BLOCKING THE TAP.
+  //
+  // This was a bare `await Location.requestForegroundPermissionsAsync()` and
+  // was the last unbounded wait on the clock-out path — before any of the
+  // carefully bounded GPS reads below, so none of them could save it. When it
+  // does not settle, Clock Out sits on "Finding your location…" for ever: the
+  // exact hang those timeouts were added to end, reached by a different door.
+  //
+  // It does not settle more often than it looks. Asking is a native call that
+  // queues behind any permission request already in flight, and this screen
+  // raises others — the tracking fixer asks for background location, the
+  // notification check asks for its own. Tap Clock Out while one of those is
+  // outstanding and the request simply never comes back. The phone in the
+  // report had a good fix the whole time (the banner said "3 m from centre"),
+  // which is what gives it away: nothing was wrong with the location.
+  //
+  // So READ the grant first. getForegroundPermissionsAsync never shows a
+  // dialog and never queues, so the normal path — already granted, which is
+  // every day after the first — cannot block at all.
+  let granted = (await within(Location.getForegroundPermissionsAsync(), 3_000))?.status === 'granted';
+  if (!granted) {
+    // Only now ask, and still bounded. Generous, because a human has to read
+    // the dialog and tap: a minute to answer, less when clocking out, which
+    // succeeds without a position anyway and must never hold the day open.
+    granted = (await within(
+      Location.requestForegroundPermissionsAsync(),
+      allowUnknown ? 20_000 : 60_000,
+    ))?.status === 'granted';
+  }
+  if (!granted) {
     if (!allowUnknown) throw new Error('Location permission is required.');
     return { latitude: null, longitude: null, is_mocked: false, accuracy_m: null };
   }
@@ -1186,7 +1214,15 @@ If you are working away from the site today, you can ask for `
       // not be reported as a failed clock-out. Still finished BEFORE refresh():
       // the auto-attendance effect reads the pending re-entry flag the moment
       // the screen learns the day is closed, and must find it cleared.
-      await Promise.allSettled([stopBackgroundTracking(), stopGeofenceAutoMode(), stopLocationWatch()]);
+      // Bounded, for the same reason the location reads are. The day is
+      // already closed on the server by this point, so anything that stalls in
+      // here buys nothing and costs everything: the button would spin on
+      // "Saving…" indefinitely and the employee would read a finished
+      // clock-out as a failed one. Tidying up can finish late, or not at all.
+      await within(
+        Promise.allSettled([stopBackgroundTracking(), stopGeofenceAutoMode(), stopLocationWatch()]),
+        5_000,
+      );
       setTracking(false);
       refresh();
       toast('Clocked out successfully ✓');
